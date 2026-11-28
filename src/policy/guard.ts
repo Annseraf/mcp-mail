@@ -88,6 +88,8 @@ export interface GuardOptions {
   beginMeasurement?: () => Promise<(completedAt?: string) => Promise<void>>;
   /** Key for in-memory rate limits; defaults to the client id. */
   rateKey?: string;
+  /** Returns a release callback, or undefined when all slots are in use. */
+  acquire?: () => (() => void) | undefined;
 }
 
 const modernAudit = new WeakMap<McpServer, (tool: unknown) => Promise<void>>();
@@ -210,28 +212,33 @@ export function guardTools(server: McpServer, o: GuardOptions): void {
           });
         }
       }
-      if (
-        isSend &&
-        policy.sendRateLimitPerHour !== undefined &&
-        rateLimited(o.rateKey ?? policy.id, policy.sendRateLimitPerHour)
-      ) {
+      const release = o.acquire?.();
+      if (o.acquire && !release) {
         return deny({
-          reason: "send-rate-limit",
-          text: `Send limit reached (${policy.sendRateLimitPerHour} per hour). Try again later.`,
+          reason: "tenant-concurrency-limit",
+          text: "This account has too many tool calls in progress. Try again shortly.",
         });
       }
-
       let finishMeasurement;
       try {
-        finishMeasurement = await o.beginMeasurement?.();
-      } catch {
-        return deny({
-          reason: "measurement-unavailable",
-          text: "The account store is unavailable. No action was taken.",
-        });
-      }
-
-      try {
+        if (
+          isSend &&
+          policy.sendRateLimitPerHour !== undefined &&
+          rateLimited(o.rateKey ?? policy.id, policy.sendRateLimitPerHour)
+        ) {
+          return deny({
+            reason: "send-rate-limit",
+            text: `Send limit reached (${policy.sendRateLimitPerHour} per hour). Try again later.`,
+          });
+        }
+        try {
+          finishMeasurement = await o.beginMeasurement?.();
+        } catch {
+          return deny({
+            reason: "measurement-unavailable",
+            text: "The account store is unavailable. No action was taken.",
+          });
+        }
         const result = await cb(args, extra);
         await finishMeasurement?.(result && !result.isError ? new Date().toISOString() : undefined);
         const reason = result?.auditReason;
@@ -247,6 +254,8 @@ export function guardTools(server: McpServer, o: GuardOptions): void {
         await finishMeasurement?.();
         await record({ ...base, result: "error", durationMs: Date.now() - started });
         throw err;
+      } finally {
+        release?.();
       }
     });
   };

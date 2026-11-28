@@ -422,6 +422,7 @@ const spec = {
           maxMailboxes: { type: "integer", minimum: 0 },
           maxClients: { type: "integer", minimum: 0 },
           toolCallsPerDay: { type: "integer", minimum: 0 },
+          concurrentToolCalls: { type: "integer", minimum: 1, maximum: 1000 },
           allowSend: { type: "boolean" },
           maxRecipientsPerSend: { type: "integer", minimum: 1 },
           auditRetentionDays: { type: "integer", minimum: 1 },

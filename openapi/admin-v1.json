@@ -1792,6 +1792,11 @@
             "type": "integer",
             "minimum": 0
           },
+          "concurrentToolCalls": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
           "allowSend": {
             "type": "boolean"
           },
@@ -1820,6 +1825,11 @@
           "toolCallsPerDay": {
             "type": "integer",
             "minimum": 0
+          },
+          "concurrentToolCalls": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
           },
           "allowSend": {
             "type": "boolean"
