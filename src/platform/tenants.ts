@@ -44,6 +44,7 @@ export interface ClientRecord {
   accounts?: string[];
   /** Sending is off by default even when the preset allows it (prompt-injection risk). */
   sendEnabled: boolean;
+  sendRecipientAllowlist?: string[];
   /** "approval": sends wait in Drafts until the owner approves them (default "direct"). */
   sendMode?: "direct" | "approval";
   /** Hosted CalDAV permissions default off, including records written before these fields. */
