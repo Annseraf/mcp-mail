@@ -63,6 +63,8 @@ export interface TenantLimits {
   maxMailboxes: number;
   maxClients: number;
   toolCallsPerDay: number;
+  /** Optional in-flight tool-call cap shared by all clients of a tenant. */
+  concurrentToolCalls?: number;
   allowSend: boolean;
   /** Max recipients per send_message call. */
   maxRecipientsPerSend: number;
