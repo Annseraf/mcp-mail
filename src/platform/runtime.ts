@@ -134,11 +134,28 @@ export class TenantRuntime {
   }
 }
 
+/** Counts in-flight tool calls for one engine, shared across client sessions. */
+export class TenantConcurrency {
+  private readonly active = new Map<string, number>();
+
+  acquire(tenantId: string, limit?: number): (() => void) | undefined {
+    const count = this.active.get(tenantId) ?? 0;
+    if (limit !== undefined && count >= limit) return undefined;
+    this.active.set(tenantId, count + 1);
+    return () => {
+      const remaining = (this.active.get(tenantId) ?? 1) - 1;
+      if (remaining > 0) this.active.set(tenantId, remaining);
+      else this.active.delete(tenantId);
+    };
+  }
+}
+
 /** Guard a tenant client's tools: preset capabilities plus tenant limits and send controls. */
 export function guardTenantTools(
   server: McpServer,
   ctx: Pick<TenantContext, "tenant" | "client">,
   audit: AuditLog,
+  concurrency?: TenantConcurrency,
 ): void {
   const { tenant, client } = ctx;
   guardTools(server, {
@@ -149,6 +166,9 @@ export function guardTenantTools(
     },
     audit: { log: audit, tenantId: tenant.id },
     rateKey: `${tenant.id}/${client.id}`,
+    acquire: concurrency
+      ? () => concurrency.acquire(tenant.id, tenant.limits.concurrentToolCalls)
+      : undefined,
     async check(tool, args): Promise<Denial | undefined> {
       if (tenant.status !== "active") {
         return { reason: "tenant-suspended", text: "This account is suspended. Contact support." };

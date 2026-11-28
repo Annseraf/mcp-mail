@@ -81,6 +81,8 @@ export interface GuardOptions {
   audit?: { log: AuditSink; tenantId: string };
   /** Key for in-memory rate limits; defaults to the client id. */
   rateKey?: string;
+  /** Returns a release callback, or undefined when all slots are in use. */
+  acquire?: () => (() => void) | undefined;
 }
 
 export function guardTools(server: McpServer, o: GuardOptions): void {
@@ -144,18 +146,24 @@ export function guardTools(server: McpServer, o: GuardOptions): void {
           });
         }
       }
-      if (
-        isSend &&
-        policy.sendRateLimitPerHour !== undefined &&
-        rateLimited(o.rateKey ?? policy.id, policy.sendRateLimitPerHour)
-      ) {
+      const release = o.acquire?.();
+      if (o.acquire && !release) {
         return deny({
-          reason: "send-rate-limit",
-          text: `Send limit reached (${policy.sendRateLimitPerHour} per hour). Try again later.`,
+          reason: "tenant-concurrency-limit",
+          text: "This account has too many tool calls in progress. Try again shortly.",
         });
       }
-
       try {
+        if (
+          isSend &&
+          policy.sendRateLimitPerHour !== undefined &&
+          rateLimited(o.rateKey ?? policy.id, policy.sendRateLimitPerHour)
+        ) {
+          return deny({
+            reason: "send-rate-limit",
+            text: `Send limit reached (${policy.sendRateLimitPerHour} per hour). Try again later.`,
+          });
+        }
         const result = await cb(args, extra);
         const reason = result?.auditReason;
         if (result) delete result.auditReason;
@@ -169,6 +177,8 @@ export function guardTools(server: McpServer, o: GuardOptions): void {
       } catch (err) {
         await record({ ...base, result: "error", durationMs: Date.now() - started });
         throw err;
+      } finally {
+        release?.();
       }
     });
   };
