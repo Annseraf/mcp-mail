@@ -67,12 +67,17 @@ const endpointIn = z.object({
   password: z.string().min(1).max(1024),
 });
 const endpointPatch = endpointIn.partial();
-const mailIn = z.object({
+const mailFields = z.object({
   defaultFrom: z.string().min(3).max(320),
   defaultFromName: z.string().max(200).optional(),
   signature: z.string().max(4000).optional(),
-  draftsFolder: z.string().min(1).max(200).default("Drafts"),
-  sentFolder: z.string().min(1).max(200).nullable().default("Sent"),
+  draftsFolder: z.string().min(1).max(200),
+  sentFolder: z.string().min(1).max(200).nullable(),
+  appendSent: z.boolean().optional(),
+});
+const mailIn = mailFields.extend({
+  draftsFolder: mailFields.shape.draftsFolder.default("Drafts"),
+  sentFolder: mailFields.shape.sentFolder.default("Sent"),
 });
 const caldavIn = z.object({
   url: z.url(),
@@ -127,7 +132,7 @@ const mailboxPatch = z.object({
   status: z.enum(["active", "suspended"]).optional(),
   imap: endpointPatch.optional(),
   smtp: endpointPatch.optional(),
-  mail: mailIn.partial().optional(),
+  mail: mailFields.partial().optional(),
   caldav: caldavIn.nullable().optional(),
 });
 

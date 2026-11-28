@@ -476,6 +476,10 @@ const spec = {
           signature: { type: ["string", "null"], description: "Appended to sent mail and drafts" },
           draftsFolder: { type: "string", default: "Drafts" },
           sentFolder: { type: ["string", "null"], default: "Sent" },
+          appendSent: {
+            type: "boolean",
+            description: "Append a Sent copy after delivery. Defaults to true when omitted.",
+          },
         },
       },
       Mailbox: {

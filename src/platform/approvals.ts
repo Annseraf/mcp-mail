@@ -204,7 +204,7 @@ export class ApprovalStore {
         );
       }
       await clients.smtp.send(msg);
-      if (clients.sentFolder) {
+      if (clients.sentFolder && clients.appendSent !== false) {
         const copy = await clients.smtp.buildRawSource(msg);
         await clients.imap.appendTo(clients.sentFolder, "\\Sent", copy, ["\\Seen"]).catch(() => {});
       }

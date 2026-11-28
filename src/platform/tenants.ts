@@ -28,6 +28,7 @@ export interface MailboxRecord {
     signature?: string;
     draftsFolder: string;
     sentFolder: string | null;
+    appendSent?: boolean;
   };
   caldav?: { url: string; user: string };
   status: "active" | "suspended";
