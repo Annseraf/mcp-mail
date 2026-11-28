@@ -197,7 +197,11 @@ export class ApprovalStore {
       if (!draft) throw new Error("The draft is no longer in Drafts (deleted or sent elsewhere)");
       const msg = await toOutgoing(draft.source);
       if (allowlist && !allowsHostedRecipients(allowlist, recipientsOf({ ...msg }))) {
-        throw new Error("The draft contains recipients outside the client's current allowlist");
+        throw new ApprovalError(
+          422,
+          "recipient_not_allowed",
+          "The draft contains recipients outside the client's current allowlist",
+        );
       }
       await clients.smtp.send(msg);
       if (clients.sentFolder) {
@@ -213,6 +217,7 @@ export class ApprovalStore {
         "failed",
         (err as Error).message.slice(0, 300),
       );
+      if (err instanceof ApprovalError) throw err;
       throw new ApprovalError(502, "send_failed", `Sending failed: ${(err as Error).message}`);
     }
     return (await this.get(tenantId, id))!;

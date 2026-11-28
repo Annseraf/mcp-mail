@@ -1322,6 +1322,16 @@
               }
             }
           },
+          "422": {
+            "description": "A draft recipient is outside the client's current allowlist; the request is marked failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "502": {
             "description": "The mail server refused the message; the request is marked failed",
             "content": {

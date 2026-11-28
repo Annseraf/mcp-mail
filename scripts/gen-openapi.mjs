@@ -283,6 +283,9 @@ const spec = {
           responses: {
             200: json(ref("Approval")),
             409: err("Already decided or expired, sending not allowed, or the mailbox is gone"),
+            422: err(
+              "A draft recipient is outside the client's current allowlist; the request is marked failed",
+            ),
             502: err("The mail server refused the message; the request is marked failed"),
             ...withTenant,
           },
