@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -204,6 +204,7 @@ it("retains the earliest completion in a legacy record and ignores completions a
     await completionAfterReplacement(late);
     expect((await tenants.get(tenant.id))!.firstAction).toEqual({
       coverageSince: late,
+      coverageRevision: tenant.revision,
       pending: 0,
     });
   } finally {
@@ -281,3 +282,55 @@ it.skipIf(process.getuid?.() === 0)(
     }
   },
 );
+
+it("keeps coverage unknown after an older engine rewrites the tenant", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "mcp-first-action-rollback-"));
+  const createdAt = "2025-01-01T00:00:00.000Z";
+  const observedAt = "2025-01-03T00:00:00.000Z";
+  const tenant: TenantRecord = {
+    id: "tenant-rollback",
+    createdAt,
+    updatedAt: createdAt,
+    status: "active",
+    revision: 1,
+    clients: [],
+    mailboxes: [],
+    limits: DEFAULT_LIMITS,
+  };
+  const file = path.join(dir, `${tenant.id}.json`);
+  try {
+    const original = new FileTenantStore(dir);
+    await original.create(tenant);
+    const known = {
+      tenantId: tenant.id,
+      coverageStartedAt: createdAt,
+      firstSuccessfulActionAt: null,
+    };
+    expect(original.firstActionView((await original.get(tenant.id))!)).toEqual(known);
+    await original.update(tenant.id, (record) => (record.status = "suspended"));
+    expect(original.firstActionView((await original.get(tenant.id))!)).toEqual(known);
+
+    // Mirror the pinned store's raw JSON read/modify/write. It preserves fields
+    // it doesn't recognize and increments revision on every successful update.
+    const legacyRecord = JSON.parse(await readFile(file, "utf8"));
+    legacyRecord.status = "active";
+    legacyRecord.revision += 1;
+    legacyRecord.updatedAt = "2025-01-02T00:00:00.000Z";
+    await writeFile(`${file}.tmp`, JSON.stringify(legacyRecord, null, 2), { mode: 0o600 });
+    await rename(`${file}.tmp`, file);
+
+    const upgraded = new FileTenantStore(dir);
+    const unknown = { ...known, coverageStartedAt: null };
+    expect(upgraded.firstActionView((await upgraded.get(tenant.id))!)).toEqual(unknown);
+    await upgraded.update(tenant.id, (record) => (record.limits.allowSend = false));
+    expect(upgraded.firstActionView((await upgraded.get(tenant.id))!)).toEqual(unknown);
+    const finish = await upgraded.beginFirstAction(tenant);
+    await finish(observedAt);
+    expect(upgraded.firstActionView((await upgraded.get(tenant.id))!)).toEqual({
+      ...unknown,
+      firstSuccessfulActionAt: observedAt,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

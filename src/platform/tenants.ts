@@ -92,8 +92,9 @@ export interface TenantRecord {
   /** The earliest observed completion is retained independently of coverage. */
   firstAction?: {
     firstSuccessfulActionAt?: string;
-    // Both fields are written together. Older records cannot attest to coverage.
+    // Coverage is bound to the last tenant revision written by this engine.
     coverageSince?: string;
+    coverageRevision?: number;
     pending?: number;
     pendingGeneration?: string;
   };
@@ -131,7 +132,11 @@ export class FileTenantStore {
   async create(record: TenantRecord): Promise<boolean> {
     return this.locked(record.id, async () => {
       if (await this.get(record.id)) return false;
-      record.firstAction = { coverageSince: record.createdAt, pending: 0 };
+      record.firstAction = {
+        coverageSince: record.createdAt,
+        coverageRevision: record.revision,
+        pending: 0,
+      };
       await this.write(record);
       return true;
     });
@@ -142,8 +147,10 @@ export class FileTenantStore {
     return this.locked(id, async () => {
       const t = await this.get(id);
       if (!t) return undefined;
+      const measurement = this.currentMeasurement(t);
       fn(t);
       t.revision += 1;
+      if (measurement?.coverageSince) measurement.coverageRevision = t.revision;
       t.updatedAt = new Date().toISOString();
       await this.write(t);
       return t;
@@ -157,11 +164,12 @@ export class FileTenantStore {
     const tracked = await this.locked(tenant.id, async () => {
       const record = await this.get(tenant.id);
       if (!record || record.createdAt !== tenant.createdAt) throw new Error("Tenant changed");
-      const measurement = record.firstAction;
+      const measurement = this.currentMeasurement(record);
       // The store has one writer process. An intent from a previous instance
       // cannot settle, and its missing evidence permanently invalidates coverage.
       if (measurement?.pending && measurement.pendingGeneration !== this.generation) {
         delete measurement.coverageSince;
+        delete measurement.coverageRevision;
         delete measurement.pending;
         delete measurement.pendingGeneration;
         await this.write(record);
@@ -186,7 +194,7 @@ export class FileTenantStore {
         const record = await this.get(tenant.id);
         // A completion after deletion must not recreate the file or touch a new tenant.
         if (!record || record.createdAt !== tenant.createdAt) return;
-        const measurement = (record.firstAction ??= {});
+        const measurement = this.currentMeasurement(record) ?? (record.firstAction = {});
         const prior = measurement.firstSuccessfulActionAt;
         const earlier = completedAt && (!prior || completedAt < prior);
         if (earlier) measurement.firstSuccessfulActionAt = completedAt;
@@ -205,16 +213,30 @@ export class FileTenantStore {
   }
 
   firstActionView(tenant: TenantRecord) {
+    const measurement = tenant.firstAction;
     return {
       tenantId: tenant.id,
-      firstSuccessfulActionAt: tenant.firstAction?.firstSuccessfulActionAt ?? null,
+      firstSuccessfulActionAt: measurement?.firstSuccessfulActionAt ?? null,
       coverageStartedAt:
-        tenant.firstAction?.pending === 0 ? (tenant.firstAction.coverageSince ?? null) : null,
+        measurement?.pending === 0 && measurement.coverageRevision === tenant.revision
+          ? (measurement.coverageSince ?? null)
+          : null,
     };
   }
 
   async delete(id: string): Promise<void> {
     await this.locked(id, () => removeFile(this.file(id)));
+  }
+
+  private currentMeasurement(record: TenantRecord): TenantRecord["firstAction"] {
+    const measurement = record.firstAction;
+    if (measurement?.coverageSince && measurement.coverageRevision !== record.revision) {
+      // Older engines increment the tenant revision but preserve unknown JSON fields.
+      record.firstAction = measurement.firstSuccessfulActionAt
+        ? { firstSuccessfulActionAt: measurement.firstSuccessfulActionAt }
+        : undefined;
+    }
+    return record.firstAction;
   }
 
   private async write(record: TenantRecord): Promise<void> {
