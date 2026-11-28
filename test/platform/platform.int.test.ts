@@ -359,6 +359,31 @@ describe("platform: multi-tenant mode and admin API", () => {
     expect((await admin("POST", `/tenants/${B}/clients`, { name: "b4" })).status).toBe(422);
   });
 
+  it("preserves custom mailbox folders when only Sent copying is patched", async () => {
+    const tenant = "/tenants/mail-patch";
+    const mailboxes = `${tenant}/mailboxes`;
+    const mailbox = mailboxBody("custom", mail.users.alice);
+    const settings = {
+      ...mailbox.mail,
+      draftsFolder: "[Gmail]/Drafts",
+      sentFolder: "[Gmail]/Sent Mail",
+    };
+    expect((await admin("POST", "/tenants", { id: "mail-patch" })).status).toBe(201);
+    try {
+      expect((await admin("POST", mailboxes, { ...mailbox, mail: settings })).status).toBe(201);
+      const patched = await admin("PATCH", `${mailboxes}/custom`, { mail: { appendSent: false } });
+      expect(patched.status).toBe(200);
+      expect(patched.body.mail).toMatchObject({ ...settings, appendSent: false });
+      expect((await admin("GET", mailboxes)).body.mailboxes).toEqual([
+        expect.objectContaining({
+          mail: expect.objectContaining({ ...settings, appendSent: false }),
+        }),
+      ]);
+    } finally {
+      expect((await admin("DELETE", tenant)).status).toBe(204);
+    }
+  });
+
   it("suspends and unsuspends a tenant", async () => {
     await admin("POST", `/tenants/${B}/suspend`);
     const r = await call(B, tokenB, "list_accounts");
