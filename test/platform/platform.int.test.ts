@@ -652,9 +652,33 @@ describe("platform: multi-tenant mode and admin API", () => {
       expect.arrayContaining(["awaiting-approval", "approved-by-owner", "rejected-by-owner"]),
     );
 
-    // Back to direct sending.
+    // A provider-managed Sent folder remains configured for reads.
+    const mailbox = await admin("PATCH", `/tenants/${T}/mailboxes/main`, {
+      mail: { appendSent: false },
+    });
+    expect(mailbox.body.mail).toMatchObject({ sentFolder: "Sent", appendSent: false });
+    const noCopy = `Approved without copy ${randomBytes(3).toString("hex")}`;
+    await call(T, token, "send_message", {
+      to: mail.users.bob.email,
+      subject: noCopy,
+      text: "Yes",
+    });
+    const noCopyID = (await admin("GET", `/tenants/${T}/approvals?status=pending`)).body
+      .approvals[0].id;
+    const approvedNoCopy = await admin("POST", `/tenants/${T}/approvals/${noCopyID}/approve`);
+    expect(approvedNoCopy.body.status).toBe("approved");
+    expect(await findMail(mail.users.alice, "Sent", noCopy)).toHaveLength(0);
+
     const patched = await admin("PATCH", `/tenants/${T}/clients/asker`, { sendMode: "direct" });
     expect(patched.body.sendMode).toBe("direct");
+    const directSubject = `Direct without copy ${randomBytes(3).toString("hex")}`;
+    const direct = await call(T, token, "send_message", {
+      to: mail.users.bob.email,
+      subject: directSubject,
+      text: "Yes",
+    });
+    expect(JSON.parse(direct.content[0].text).saved_to_sent).toBe(false);
+    expect(await findMail(mail.users.alice, "Sent", directSubject)).toHaveLength(0);
 
     expect((await admin("DELETE", `/tenants/${T}`)).status).toBe(204);
     expect(existsSync(path.join(dir, `approvals/${T}.json`))).toBe(false);

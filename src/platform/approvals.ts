@@ -195,7 +195,7 @@ export class ApprovalStore {
       if (!draft) throw new Error("The draft is no longer in Drafts (deleted or sent elsewhere)");
       const msg = await toOutgoing(draft.source);
       await clients.smtp.send(msg);
-      if (clients.sentFolder) {
+      if (clients.sentFolder && clients.appendSent !== false) {
         const copy = await clients.smtp.buildRawSource(msg);
         await clients.imap.appendTo(clients.sentFolder, "\\Sent", copy, ["\\Seen"]).catch(() => {});
       }

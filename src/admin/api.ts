@@ -72,6 +72,7 @@ const mailIn = z.object({
   signature: z.string().max(4000).optional(),
   draftsFolder: z.string().min(1).max(200).default("Drafts"),
   sentFolder: z.string().min(1).max(200).nullable().default("Sent"),
+  appendSent: z.boolean().optional(),
 });
 const caldavIn = z.object({
   url: z.url(),

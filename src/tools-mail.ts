@@ -287,7 +287,7 @@ export function registerMailTools(
       if (!args.text && !args.html) {
         throw new Error("Provide at least one of `text` or `html`.");
       }
-      const { smtp, imap, sentFolder } = pool.for(args.account);
+      const { smtp, imap, sentFolder, appendSent } = pool.for(args.account);
       const signature =
         args.include_signature === false ? undefined : store.resolve(args.account).mail.signature;
       Object.assign(args, withSignature({ text: args.text, html: args.html }, signature));
@@ -323,7 +323,7 @@ export function registerMailTools(
       });
       // Best-effort copy to Sent folder.
       let savedToSent = false;
-      if (sentFolder) {
+      if (sentFolder && appendSent !== false) {
         try {
           const raw = await smtp.buildRawSource({
             to: args.to,
