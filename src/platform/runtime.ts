@@ -7,7 +7,13 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { StaticAccounts, type Account } from "../accounts.js";
 import { ClientPool, type AccountClients, type PoolLike } from "../client-pool.js";
 import { capabilityOf, PRESETS } from "../policy/capabilities.js";
-import { guardTools, recipientsOf, type Denial } from "../policy/guard.js";
+import {
+  allowsHostedRecipients,
+  guardTools,
+  recipientsOf,
+  type Denial,
+  type GuardOptions,
+} from "../policy/guard.js";
 import type { OutboundPolicy } from "../outbound.js";
 import type { AuditLog } from "./audit.js";
 import type { SecretStore } from "./secrets.js";
@@ -134,11 +140,29 @@ export class TenantRuntime {
   }
 }
 
+/** Counts in-flight tool calls for one engine, shared across client sessions. */
+export class TenantConcurrency {
+  private readonly active = new Map<string, number>();
+
+  acquire(tenantId: string, limit?: number): (() => void) | undefined {
+    const count = this.active.get(tenantId) ?? 0;
+    if (limit !== undefined && count >= limit) return undefined;
+    this.active.set(tenantId, count + 1);
+    return () => {
+      const remaining = (this.active.get(tenantId) ?? 1) - 1;
+      if (remaining > 0) this.active.set(tenantId, remaining);
+      else this.active.delete(tenantId);
+    };
+  }
+}
+
 /** Guard a tenant client's tools: preset capabilities plus tenant limits and send controls. */
 export function guardTenantTools(
   server: McpServer,
   ctx: Pick<TenantContext, "tenant" | "client">,
   audit: AuditLog,
+  concurrency?: TenantConcurrency,
+  beginMeasurement?: GuardOptions["beginMeasurement"],
 ): void {
   const { tenant, client } = ctx;
   guardTools(server, {
@@ -148,7 +172,11 @@ export function guardTenantTools(
       accounts: client.accounts,
     },
     audit: { log: audit, tenantId: tenant.id },
+    beginMeasurement,
     rateKey: `${tenant.id}/${client.id}`,
+    acquire: concurrency
+      ? () => concurrency.acquire(tenant.id, tenant.limits.concurrentToolCalls)
+      : undefined,
     async check(tool, args): Promise<Denial | undefined> {
       if (tenant.status !== "active") {
         return { reason: "tenant-suspended", text: "This account is suspended. Contact support." };
@@ -188,7 +216,17 @@ export function guardTenantTools(
         if (!client.sendEnabled) {
           return { reason: "send-disabled", text: "Sending email is turned off for this client." };
         }
-        if (recipientsOf(args).length > tenant.limits.maxRecipientsPerSend) {
+        const recipients = recipientsOf(args);
+        if (
+          client.sendRecipientAllowlist &&
+          !allowsHostedRecipients(client.sendRecipientAllowlist, recipients)
+        ) {
+          return {
+            reason: "recipient-not-allowed",
+            text: "This client can send only to allowed bare email addresses.",
+          };
+        }
+        if (recipients.length > tenant.limits.maxRecipientsPerSend) {
           return {
             reason: "recipient-cap",
             text: `Too many recipients (max ${tenant.limits.maxRecipientsPerSend}).`,

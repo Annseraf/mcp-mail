@@ -63,6 +63,8 @@ export interface MailDefaults {
   signature?: string;
   draftsFolder: string;
   sentFolder: string | null;
+  /** Whether to append a copy after sending. Missing means enabled. */
+  appendSent?: boolean;
 }
 
 export interface Account {
@@ -413,6 +415,7 @@ function parseMail(raw: unknown, where: string): MailDefaults {
     draftsFolder:
       typeof o.draftsFolder === "string" && o.draftsFolder.length > 0 ? o.draftsFolder : "Drafts",
     sentFolder,
+    appendSent: typeof o.appendSent === "boolean" ? o.appendSent : undefined,
   };
 }
 

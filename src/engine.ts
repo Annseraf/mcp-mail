@@ -26,14 +26,19 @@ import { TenantOAuth } from "./auth/tenant-oauth.js";
 import { OverlayAccountSettings, type AccountSettingsWriter } from "./account-settings.js";
 import type { AuthSettings } from "./auth/settings.js";
 import { ClientsStore, type Identity } from "./policy/clients-file.js";
-import { guardTools, type ClientPolicy } from "./policy/guard.js";
+import { auditModernHiddenTool, guardTools, type ClientPolicy } from "./policy/guard.js";
 import { buildMcpServer } from "./mcp-server.js";
 import { buildInfo } from "./version.js";
 import { createAdminApp } from "./admin/api.js";
 import { tenantOutboundPolicy } from "./outbound.js";
 import { AuditLog, StdoutAudit, type AuditSink } from "./platform/audit.js";
 import { OciKmsKeyProvider } from "./platform/oci-kms.js";
-import { guardTenantTools, TenantRuntime, type TenantContext } from "./platform/runtime.js";
+import {
+  guardTenantTools,
+  TenantConcurrency,
+  TenantRuntime,
+  type TenantContext,
+} from "./platform/runtime.js";
 import { ApprovalStore } from "./platform/approvals.js";
 import {
   EnvelopeFileSecretStore,
@@ -271,10 +276,17 @@ export async function createEngine(o: EngineOptions): Promise<Engine> {
    */
   const mcpEndpoint = (factory: (auth?: AuthInfo) => McpServer) => {
     const modern = toNodeHandler(
-      createMcpHandler(({ authInfo }) => factory(authInfo), {
-        legacy: "reject",
-        responseMode: "json",
-      }),
+      createMcpHandler(
+        async ({ authInfo }) => {
+          const server = factory(authInfo);
+          await auditModernHiddenTool(server, authInfo?.extra?.auditToolName);
+          return server;
+        },
+        {
+          legacy: "reject",
+          responseMode: "json",
+        },
+      ),
     );
     const handle = async (req: Request & { auth?: AuthInfo }, res: Response) => {
       if (await isLegacyRequest(await toWebRequest(req, req.body), req.body)) {
@@ -290,6 +302,16 @@ export async function createEngine(o: EngineOptions): Promise<Engine> {
         await server.connect(transport);
         await transport.handleRequest(req, res, req.body);
         return;
+      }
+      if (
+        req.auth &&
+        req.body?.method === "tools/call" &&
+        typeof req.body.params?.name === "string"
+      ) {
+        req.auth = {
+          ...req.auth,
+          extra: { ...req.auth.extra, auditToolName: req.body.params.name },
+        };
       }
       await modern(req, res, req.body);
     };
@@ -324,6 +346,7 @@ export async function createEngine(o: EngineOptions): Promise<Engine> {
   if (o.platform.multiTenant) {
     platform = await buildPlatform(o);
     const p = platform;
+    const concurrency = new TenantConcurrency();
     const tenantEndpoint = mcpEndpoint((authInfo) => {
       const ctx = authInfo?.extra?.tenant as TenantContext;
       // Agents can change a mailbox's sender name and signature in the tenant record.
@@ -347,7 +370,25 @@ export async function createEngine(o: EngineOptions): Promise<Engine> {
         o.version,
         ctx.pool,
         ctx.accounts,
-        (server) => guardTenantTools(server, ctx, p.audit),
+        (server) =>
+          guardTenantTools(
+            server,
+            ctx,
+            p.audit,
+            concurrency,
+            p.tenants &&
+              (async () => {
+                const finish = await p.tenants!.beginFirstAction(ctx.tenant);
+                return async (completedAt) => {
+                  try {
+                    await finish(completedAt);
+                  } catch {
+                    // The durable intent stays unresolved. Preserve the tool response.
+                    log("warn", "could not settle first agent action", { tenantId: ctx.tenant.id });
+                  }
+                };
+              }),
+          ),
         {
           settings,
           holdSend:

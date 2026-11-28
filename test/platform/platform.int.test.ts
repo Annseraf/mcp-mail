@@ -221,6 +221,13 @@ describe("platform: multi-tenant mode and admin API", () => {
     const limits = { maxMailboxes: 2, maxClients: 3, toolCallsPerDay: 1000, allowSend: false };
     expect((await admin("POST", "/tenants", { id: A, limits })).status).toBe(201);
     expect((await admin("POST", "/tenants", { id: B, limits })).status).toBe(201);
+    const firstAction = await admin("GET", `/tenants/${A}/first-action`);
+    expect(firstAction.status).toBe(200);
+    expect(firstAction.body).toEqual({
+      tenantId: A,
+      firstSuccessfulActionAt: null,
+      coverageStartedAt: expect.any(String),
+    });
     expect((await admin("POST", "/tenants", { id: A })).status).toBe(409);
     expect((await admin("POST", "/tenants", { id: "Bad/../id" })).status).toBe(400);
 
@@ -333,6 +340,17 @@ describe("platform: multi-tenant mode and admin API", () => {
     expect(
       (await send(["a@example.com", "b@example.com", "c@example.com"])).content[0].text,
     ).toContain("Too many recipients");
+    const policy = await admin("PATCH", `/tenants/${A}/clients/sender`, {
+      sendRecipientAllowlist: [mail.users.bob.email],
+    });
+    expect(policy.body.sendRecipientAllowlist).toEqual([mail.users.bob.email]);
+    const refused = await call(A, c.body.token, "send_message", {
+      to: mail.users.bob.email,
+      bcc: "unlisted@example.com",
+      subject: "Refused",
+      text: "Fixture",
+    });
+    expect(refused.isError).toBe(true);
     expect((await send(mail.users.bob.email)).isError ?? false).toBe(false);
     await admin("POST", `/tenants/${A}/clients/sender/revoke`);
   });
@@ -357,6 +375,31 @@ describe("platform: multi-tenant mode and admin API", () => {
     await admin("POST", `/tenants/${B}/clients`, { name: "b2" });
     await admin("POST", `/tenants/${B}/clients`, { name: "b3" });
     expect((await admin("POST", `/tenants/${B}/clients`, { name: "b4" })).status).toBe(422);
+  });
+
+  it("preserves custom mailbox folders when only Sent copying is patched", async () => {
+    const tenant = "/tenants/mail-patch";
+    const mailboxes = `${tenant}/mailboxes`;
+    const mailbox = mailboxBody("custom", mail.users.alice);
+    const settings = {
+      ...mailbox.mail,
+      draftsFolder: "[Gmail]/Drafts",
+      sentFolder: "[Gmail]/Sent Mail",
+    };
+    expect((await admin("POST", "/tenants", { id: "mail-patch" })).status).toBe(201);
+    try {
+      expect((await admin("POST", mailboxes, { ...mailbox, mail: settings })).status).toBe(201);
+      const patched = await admin("PATCH", `${mailboxes}/custom`, { mail: { appendSent: false } });
+      expect(patched.status).toBe(200);
+      expect(patched.body.mail).toMatchObject({ ...settings, appendSent: false });
+      expect((await admin("GET", mailboxes)).body.mailboxes).toEqual([
+        expect.objectContaining({
+          mail: expect.objectContaining({ ...settings, appendSent: false }),
+        }),
+      ]);
+    } finally {
+      expect((await admin("DELETE", tenant)).status).toBe(204);
+    }
   });
 
   it("suspends and unsuspends a tenant", async () => {
@@ -435,6 +478,19 @@ describe("platform: multi-tenant mode and admin API", () => {
     expect(raw).not.toContain("Quarterly report");
     expect(raw).not.toContain("hello");
     expect((await admin("GET", `/tenants/${A}/audit?limit=0`)).status).toBe(400);
+  });
+
+  it("serves daily audit coverage only for a valid UTC day and authenticated tenant", async () => {
+    const day = "2000-01-01";
+    const endpoint = `/tenants/${A}/audit/daily`;
+    const report = await admin("GET", `${endpoint}?day=${day}`);
+    expect(report.status).toBe(200);
+    expect(report.body).toEqual({ day, complete: false, counts: null });
+    expect((await admin("GET", `${endpoint}?day=2000-02-30`)).status).toBe(400);
+    expect((await admin("GET", `${endpoint}?day=${day}`, undefined, "invalid-token")).status).toBe(
+      401,
+    );
+    expect((await admin("GET", `/tenants/missing-tenant/audit/daily?day=${day}`)).status).toBe(404);
   });
 
   it("tests a mailbox without saving it, and never echoes the password", async () => {
@@ -652,9 +708,85 @@ describe("platform: multi-tenant mode and admin API", () => {
       expect.arrayContaining(["awaiting-approval", "approved-by-owner", "rejected-by-owner"]),
     );
 
-    // Back to direct sending.
+    // A pending request is checked against the current recipient policy.
+    const restricted = `Policy changed ${randomBytes(3).toString("hex")}`;
+    expect(
+      (
+        await admin("PATCH", `/tenants/${T}/clients/asker`, {
+          sendRecipientAllowlist: [mail.users.bob.email, mail.users.alice.email],
+        })
+      ).status,
+    ).toBe(200);
+    const restrictedHold = await call(T, token, "send_message", {
+      to: mail.users.bob.email,
+      cc: mail.users.alice.email,
+      subject: restricted,
+      text: "Fixture",
+    });
+    expect(restrictedHold.isError ?? false).toBe(false);
+    const restrictedID = (await admin("GET", `/tenants/${T}/approvals?status=pending`)).body
+      .approvals[0].id;
+    expect(
+      (
+        await admin("PATCH", `/tenants/${T}/clients/asker`, {
+          sendRecipientAllowlist: [mail.users.bob.email],
+        })
+      ).status,
+    ).toBe(200);
+    expect(await admin("POST", `/tenants/${T}/approvals/${restrictedID}/approve`)).toMatchObject({
+      status: 422,
+      body: { error: "recipient_not_allowed" },
+    });
+    expect((await admin("GET", `/tenants/${T}/approvals/${restrictedID}`)).body.status).toBe(
+      "failed",
+    );
+    expect(await findMail(mail.users.bob, "INBOX", restricted)).toHaveLength(0);
+    expect(await findMail(mail.users.alice, "INBOX", restricted)).toHaveLength(0);
+
+    const allowed = `Allowed recipient ${randomBytes(3).toString("hex")}`;
+    const allowedHold = await call(T, token, "send_message", {
+      to: mail.users.bob.email,
+      subject: allowed,
+      text: "Fixture",
+    });
+    expect(allowedHold.isError ?? false).toBe(false);
+    const allowedID = (await admin("GET", `/tenants/${T}/approvals?status=pending`)).body
+      .approvals[0].id;
+    expect(await admin("POST", `/tenants/${T}/approvals/${allowedID}/approve`)).toMatchObject({
+      status: 200,
+      body: { status: "approved" },
+    });
+    expect(
+      await eventually(async () => (await findMail(mail.users.bob, "INBOX", allowed)).length === 1),
+    ).toBe(true);
+
+    // A provider-managed Sent folder remains configured for reads.
+    const mailbox = await admin("PATCH", `/tenants/${T}/mailboxes/main`, {
+      mail: { appendSent: false },
+    });
+    expect(mailbox.body.mail).toMatchObject({ sentFolder: "Sent", appendSent: false });
+    const noCopy = `Approved without copy ${randomBytes(3).toString("hex")}`;
+    await call(T, token, "send_message", {
+      to: mail.users.bob.email,
+      subject: noCopy,
+      text: "Yes",
+    });
+    const noCopyID = (await admin("GET", `/tenants/${T}/approvals?status=pending`)).body
+      .approvals[0].id;
+    const approvedNoCopy = await admin("POST", `/tenants/${T}/approvals/${noCopyID}/approve`);
+    expect(approvedNoCopy.body.status).toBe("approved");
+    expect(await findMail(mail.users.alice, "Sent", noCopy)).toHaveLength(0);
+
     const patched = await admin("PATCH", `/tenants/${T}/clients/asker`, { sendMode: "direct" });
     expect(patched.body.sendMode).toBe("direct");
+    const directSubject = `Direct without copy ${randomBytes(3).toString("hex")}`;
+    const direct = await call(T, token, "send_message", {
+      to: mail.users.bob.email,
+      subject: directSubject,
+      text: "Yes",
+    });
+    expect(JSON.parse(direct.content[0].text).saved_to_sent).toBe(false);
+    expect(await findMail(mail.users.alice, "Sent", directSubject)).toHaveLength(0);
 
     expect((await admin("DELETE", `/tenants/${T}`)).status).toBe(204);
     expect(existsSync(path.join(dir, `approvals/${T}.json`))).toBe(false);

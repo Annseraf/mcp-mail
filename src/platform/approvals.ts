@@ -16,6 +16,7 @@ import { writeFileAtomic } from "./fsutil.js";
 import { assertTenantId } from "./ids.js";
 import type { AccountClients } from "../client-pool.js";
 import type { OutgoingMessage } from "../smtp-client.js";
+import { allowsHostedRecipients, recipientsOf } from "../policy/guard.js";
 
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired" | "failed";
 
@@ -178,6 +179,7 @@ export class ApprovalStore {
     id: string,
     decision: "approve" | "reject",
     clients: AccountClients,
+    allowlist?: readonly string[],
   ): Promise<ApprovalRecord> {
     const rec = await this.get(tenantId, id);
     if (!rec) throw new ApprovalError(404, "not_found", "Approval request not found");
@@ -194,8 +196,15 @@ export class ApprovalStore {
     try {
       if (!draft) throw new Error("The draft is no longer in Drafts (deleted or sent elsewhere)");
       const msg = await toOutgoing(draft.source);
+      if (allowlist && !allowsHostedRecipients(allowlist, recipientsOf({ ...msg }))) {
+        throw new ApprovalError(
+          422,
+          "recipient_not_allowed",
+          "The draft contains recipients outside the client's current allowlist",
+        );
+      }
       await clients.smtp.send(msg);
-      if (clients.sentFolder) {
+      if (clients.sentFolder && clients.appendSent !== false) {
         const copy = await clients.smtp.buildRawSource(msg);
         await clients.imap.appendTo(clients.sentFolder, "\\Sent", copy, ["\\Seen"]).catch(() => {});
       }
@@ -208,6 +217,7 @@ export class ApprovalStore {
         "failed",
         (err as Error).message.slice(0, 300),
       );
+      if (err instanceof ApprovalError) throw err;
       throw new ApprovalError(502, "send_failed", `Sending failed: ${(err as Error).message}`);
     }
     return (await this.get(tenantId, id))!;

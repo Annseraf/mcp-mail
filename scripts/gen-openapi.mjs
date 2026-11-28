@@ -104,6 +104,33 @@ const spec = {
         },
       ),
     },
+    "/tenants/{tenantId}/first-action": {
+      parameters: [tenantPath],
+      get: op("getFirstAction", "First observed successful authenticated tool completion", {
+        responses: {
+          200: json({
+            type: "object",
+            additionalProperties: false,
+            required: ["tenantId", "firstSuccessfulActionAt", "coverageStartedAt"],
+            properties: {
+              tenantId: tenantPath.schema,
+              firstSuccessfulActionAt: {
+                type: ["string", "null"],
+                format: "date-time",
+                description: "Earliest observed successful completion; null if none is recorded",
+              },
+              coverageStartedAt: {
+                type: ["string", "null"],
+                format: "date-time",
+                description:
+                  "Start of continuous measurement; null if coverage is unknown or an action is unresolved",
+              },
+            },
+          }),
+          ...withTenant,
+        },
+      }),
+    },
     "/tenants/{tenantId}/suspend": {
       parameters: [tenantPath],
       post: op(
@@ -283,6 +310,9 @@ const spec = {
           responses: {
             200: json(ref("Approval")),
             409: err("Already decided or expired, sending not allowed, or the mailbox is gone"),
+            422: err(
+              "A draft recipient is outside the client's current allowlist; the request is marked failed",
+            ),
             502: err("The mail server refused the message; the request is marked failed"),
             ...withTenant,
           },
@@ -314,6 +344,19 @@ const spec = {
         responses: { 200: json(ref("AuditPage")), 400: err("Invalid request"), ...withTenant },
       }),
     },
+    "/tenants/{tenantId}/audit/daily": {
+      parameters: [tenantPath],
+      get: op("getAuditDaily", "Summarize retained audit activity for a complete UTC day", {
+        parameters: [
+          { name: "day", in: "query", required: true, schema: { type: "string", format: "date" } },
+        ],
+        responses: {
+          200: json(ref("AuditDaily")),
+          400: err("Invalid or unfinished UTC day"),
+          ...withTenant,
+        },
+      }),
+    },
     "/tenants/{tenantId}/usage": {
       parameters: [tenantPath],
       get: op("getUsage", "Tool calls per day, per client (last 35 days)", {
@@ -326,6 +369,29 @@ const spec = {
       serviceToken: { type: "http", scheme: "bearer", description: "ADMIN_TOKEN" },
     },
     schemas: {
+      AuditDaily: {
+        type: "object",
+        additionalProperties: false,
+        required: ["day", "complete", "counts"],
+        properties: {
+          day: { type: "string", format: "date" },
+          complete: {
+            type: "boolean",
+            description: "Continuous retained coverage of the full UTC day in this process",
+          },
+          counts: {
+            type: ["object", "null"],
+            additionalProperties: false,
+            required: ["ok", "denied", "errors", "waiting"],
+            properties: Object.fromEntries(
+              ["ok", "denied", "errors", "waiting"].map((key) => [
+                key,
+                { type: "integer", minimum: 0 },
+              ]),
+            ),
+          },
+        },
+      },
       ObjectId: { type: "string", pattern: "^[a-z0-9][a-z0-9_-]{0,31}$" },
       Error: {
         type: "object",
@@ -359,6 +425,7 @@ const spec = {
           maxMailboxes: { type: "integer", minimum: 0 },
           maxClients: { type: "integer", minimum: 0 },
           toolCallsPerDay: { type: "integer", minimum: 0 },
+          concurrentToolCalls: { type: "integer", minimum: 1, maximum: 1000 },
           allowSend: { type: "boolean" },
           maxRecipientsPerSend: { type: "integer", minimum: 1 },
           auditRetentionDays: { type: "integer", minimum: 1 },
@@ -409,6 +476,10 @@ const spec = {
           signature: { type: ["string", "null"], description: "Appended to sent mail and drafts" },
           draftsFolder: { type: "string", default: "Drafts" },
           sentFolder: { type: ["string", "null"], default: "Sent" },
+          appendSent: {
+            type: "boolean",
+            description: "Append a Sent copy after delivery. Defaults to true when omitted.",
+          },
         },
       },
       Mailbox: {
@@ -536,6 +607,7 @@ const spec = {
             description: "null = all mailboxes",
           },
           sendEnabled: { type: "boolean" },
+          sendRecipientAllowlist: { type: "array", items: { type: "string" }, maxItems: 1000 },
           calendarReadEnabled,
           calendarWriteEnabled,
           sendMode,
@@ -561,6 +633,7 @@ const spec = {
           preset: { ...ref("Preset"), default: "read-draft" },
           accounts: { type: "array", items: ref("ObjectId") },
           sendEnabled: { type: "boolean", default: false },
+          sendRecipientAllowlist: { type: "array", items: { type: "string" }, maxItems: 1000 },
           calendarReadEnabled: { ...calendarReadEnabled, default: false },
           calendarWriteEnabled: { ...calendarWriteEnabled, default: false },
           sendMode: { ...sendMode, default: "direct" },
@@ -574,6 +647,11 @@ const spec = {
           preset: ref("Preset"),
           accounts: { type: ["array", "null"], items: ref("ObjectId") },
           sendEnabled: { type: "boolean" },
+          sendRecipientAllowlist: {
+            type: ["array", "null"],
+            items: { type: "string" },
+            maxItems: 1000,
+          },
           calendarReadEnabled,
           calendarWriteEnabled,
           sendMode,
