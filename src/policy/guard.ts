@@ -146,17 +146,6 @@ export function guardTools(server: McpServer, o: GuardOptions): void {
           });
         }
       }
-      if (
-        isSend &&
-        policy.sendRateLimitPerHour !== undefined &&
-        rateLimited(o.rateKey ?? policy.id, policy.sendRateLimitPerHour)
-      ) {
-        return deny({
-          reason: "send-rate-limit",
-          text: `Send limit reached (${policy.sendRateLimitPerHour} per hour). Try again later.`,
-        });
-      }
-
       const release = o.acquire?.();
       if (o.acquire && !release) {
         return deny({
@@ -165,6 +154,16 @@ export function guardTools(server: McpServer, o: GuardOptions): void {
         });
       }
       try {
+        if (
+          isSend &&
+          policy.sendRateLimitPerHour !== undefined &&
+          rateLimited(o.rateKey ?? policy.id, policy.sendRateLimitPerHour)
+        ) {
+          return deny({
+            reason: "send-rate-limit",
+            text: `Send limit reached (${policy.sendRateLimitPerHour} per hour). Try again later.`,
+          });
+        }
         const result = await cb(args, extra);
         const reason = result?.auditReason;
         if (result) delete result.auditReason;
