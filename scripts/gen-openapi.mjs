@@ -576,7 +576,11 @@ const spec = {
           preset: ref("Preset"),
           accounts: { type: ["array", "null"], items: ref("ObjectId") },
           sendEnabled: { type: "boolean" },
-          sendRecipientAllowlist: { type: ["array", "null"], items: { type: "string" }, maxItems: 1000 },
+          sendRecipientAllowlist: {
+            type: ["array", "null"],
+            items: { type: "string" },
+            maxItems: 1000,
+          },
           calendarReadEnabled,
           calendarWriteEnabled,
           sendMode,
