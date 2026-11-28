@@ -1389,6 +1389,16 @@
               }
             }
           },
+          "422": {
+            "description": "A draft recipient is outside the client's current allowlist; the request is marked failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "502": {
             "description": "The mail server refused the message; the request is marked failed",
             "content": {
@@ -2200,6 +2210,13 @@
           "sendEnabled": {
             "type": "boolean"
           },
+          "sendRecipientAllowlist": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000
+          },
           "calendarReadEnabled": {
             "type": "boolean",
             "description": "Allows calendar reads within the hosted client's preset"
@@ -2266,6 +2283,13 @@
             "type": "boolean",
             "default": false
           },
+          "sendRecipientAllowlist": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000
+          },
           "calendarReadEnabled": {
             "type": "boolean",
             "description": "Allows calendar reads within the hosted client's preset",
@@ -2301,6 +2325,13 @@
           },
           "sendEnabled": {
             "type": "boolean"
+          },
+          "sendRecipientAllowlist": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000
           },
           "calendarReadEnabled": {
             "type": "boolean",

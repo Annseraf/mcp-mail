@@ -7,7 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { StaticAccounts, type Account } from "../accounts.js";
 import { ClientPool, type AccountClients, type PoolLike } from "../client-pool.js";
 import { capabilityOf, PRESETS } from "../policy/capabilities.js";
-import { guardTools, recipientsOf, type Denial, type GuardOptions } from "../policy/guard.js";
+import { allowsHostedRecipients, guardTools, recipientsOf, type Denial, type GuardOptions } from "../policy/guard.js";
 import type { OutboundPolicy } from "../outbound.js";
 import type { AuditLog } from "./audit.js";
 import type { SecretStore } from "./secrets.js";
@@ -210,7 +210,17 @@ export function guardTenantTools(
         if (!client.sendEnabled) {
           return { reason: "send-disabled", text: "Sending email is turned off for this client." };
         }
-        if (recipientsOf(args).length > tenant.limits.maxRecipientsPerSend) {
+        const recipients = recipientsOf(args);
+        if (
+          client.sendRecipientAllowlist &&
+          !allowsHostedRecipients(client.sendRecipientAllowlist, recipients)
+        ) {
+          return {
+            reason: "recipient-not-allowed",
+            text: "This client can send only to allowed bare email addresses.",
+          };
+        }
+        if (recipients.length > tenant.limits.maxRecipientsPerSend) {
           return {
             reason: "recipient-cap",
             text: `Too many recipients (max ${tenant.limits.maxRecipientsPerSend}).`,

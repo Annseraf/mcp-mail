@@ -340,6 +340,17 @@ describe("platform: multi-tenant mode and admin API", () => {
     expect(
       (await send(["a@example.com", "b@example.com", "c@example.com"])).content[0].text,
     ).toContain("Too many recipients");
+    const policy = await admin("PATCH", `/tenants/${A}/clients/sender`, {
+      sendRecipientAllowlist: [mail.users.bob.email],
+    });
+    expect(policy.body.sendRecipientAllowlist).toEqual([mail.users.bob.email]);
+    const refused = await call(A, c.body.token, "send_message", {
+      to: mail.users.bob.email,
+      bcc: "unlisted@example.com",
+      subject: "Refused",
+      text: "Fixture",
+    });
+    expect(refused.isError).toBe(true);
     expect((await send(mail.users.bob.email)).isError ?? false).toBe(false);
     await admin("POST", `/tenants/${A}/clients/sender/revoke`);
   });
@@ -671,6 +682,58 @@ describe("platform: multi-tenant mode and admin API", () => {
     expect(reasons).toEqual(
       expect.arrayContaining(["awaiting-approval", "approved-by-owner", "rejected-by-owner"]),
     );
+
+    // A pending request is checked against the current recipient policy.
+    const restricted = `Policy changed ${randomBytes(3).toString("hex")}`;
+    expect(
+      (
+        await admin("PATCH", `/tenants/${T}/clients/asker`, {
+          sendRecipientAllowlist: [mail.users.bob.email, mail.users.alice.email],
+        })
+      ).status,
+    ).toBe(200);
+    const restrictedHold = await call(T, token, "send_message", {
+      to: mail.users.bob.email,
+      cc: mail.users.alice.email,
+      subject: restricted,
+      text: "Fixture",
+    });
+    expect(restrictedHold.isError ?? false).toBe(false);
+    const restrictedID = (await admin("GET", `/tenants/${T}/approvals?status=pending`)).body
+      .approvals[0].id;
+    expect(
+      (
+        await admin("PATCH", `/tenants/${T}/clients/asker`, {
+          sendRecipientAllowlist: [mail.users.bob.email],
+        })
+      ).status,
+    ).toBe(200);
+    expect(await admin("POST", `/tenants/${T}/approvals/${restrictedID}/approve`)).toMatchObject({
+      status: 422,
+      body: { error: "recipient_not_allowed" },
+    });
+    expect((await admin("GET", `/tenants/${T}/approvals/${restrictedID}`)).body.status).toBe(
+      "failed",
+    );
+    expect(await findMail(mail.users.bob, "INBOX", restricted)).toHaveLength(0);
+    expect(await findMail(mail.users.alice, "INBOX", restricted)).toHaveLength(0);
+
+    const allowed = `Allowed recipient ${randomBytes(3).toString("hex")}`;
+    const allowedHold = await call(T, token, "send_message", {
+      to: mail.users.bob.email,
+      subject: allowed,
+      text: "Fixture",
+    });
+    expect(allowedHold.isError ?? false).toBe(false);
+    const allowedID = (await admin("GET", `/tenants/${T}/approvals?status=pending`)).body
+      .approvals[0].id;
+    expect(await admin("POST", `/tenants/${T}/approvals/${allowedID}/approve`)).toMatchObject({
+      status: 200,
+      body: { status: "approved" },
+    });
+    expect(
+      await eventually(async () => (await findMail(mail.users.bob, "INBOX", allowed)).length === 1),
+    ).toBe(true);
 
     // Back to direct sending.
     const patched = await admin("PATCH", `/tenants/${T}/clients/asker`, { sendMode: "direct" });

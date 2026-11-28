@@ -310,6 +310,9 @@ const spec = {
           responses: {
             200: json(ref("Approval")),
             409: err("Already decided or expired, sending not allowed, or the mailbox is gone"),
+            422: err(
+              "A draft recipient is outside the client's current allowlist; the request is marked failed",
+            ),
             502: err("The mail server refused the message; the request is marked failed"),
             ...withTenant,
           },
@@ -600,6 +603,7 @@ const spec = {
             description: "null = all mailboxes",
           },
           sendEnabled: { type: "boolean" },
+          sendRecipientAllowlist: { type: "array", items: { type: "string" }, maxItems: 1000 },
           calendarReadEnabled,
           calendarWriteEnabled,
           sendMode,
@@ -625,6 +629,7 @@ const spec = {
           preset: { ...ref("Preset"), default: "read-draft" },
           accounts: { type: "array", items: ref("ObjectId") },
           sendEnabled: { type: "boolean", default: false },
+          sendRecipientAllowlist: { type: "array", items: { type: "string" }, maxItems: 1000 },
           calendarReadEnabled: { ...calendarReadEnabled, default: false },
           calendarWriteEnabled: { ...calendarWriteEnabled, default: false },
           sendMode: { ...sendMode, default: "direct" },
@@ -638,6 +643,11 @@ const spec = {
           preset: ref("Preset"),
           accounts: { type: ["array", "null"], items: ref("ObjectId") },
           sendEnabled: { type: "boolean" },
+          sendRecipientAllowlist: {
+            type: ["array", "null"],
+            items: { type: "string" },
+            maxItems: 1000,
+          },
           calendarReadEnabled,
           calendarWriteEnabled,
           sendMode,
