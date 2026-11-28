@@ -7,7 +7,13 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { StaticAccounts, type Account } from "../accounts.js";
 import { ClientPool, type AccountClients, type PoolLike } from "../client-pool.js";
 import { capabilityOf, PRESETS } from "../policy/capabilities.js";
-import { allowsHostedRecipients, guardTools, recipientsOf, type Denial, type GuardOptions } from "../policy/guard.js";
+import {
+  allowsHostedRecipients,
+  guardTools,
+  recipientsOf,
+  type Denial,
+  type GuardOptions,
+} from "../policy/guard.js";
 import type { OutboundPolicy } from "../outbound.js";
 import type { AuditLog } from "./audit.js";
 import type { SecretStore } from "./secrets.js";
