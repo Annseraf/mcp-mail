@@ -3,6 +3,7 @@
  * tenant except secrets: mailbox passwords live in the SecretStore and
  * client tokens are stored only as SHA-256 hashes.
  */
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { readJson, removeFile, writeFileAtomic } from "./fsutil.js";
@@ -88,11 +89,20 @@ export interface TenantRecord {
   limits: TenantLimits;
   mailboxes: MailboxRecord[];
   clients: ClientRecord[];
+  /** The earliest observed completion is retained independently of coverage. */
+  firstAction?: {
+    firstSuccessfulActionAt?: string;
+    // Both fields are written together. Older records cannot attest to coverage.
+    coverageSince?: string;
+    pending?: number;
+    pendingGeneration?: string;
+  };
 }
 
 /** File-backed tenant store: `<dir>/<tenantId>.json`, one writer at a time per tenant. */
 export class FileTenantStore {
   private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly generation = randomUUID();
 
   constructor(private readonly dir: string) {}
 
@@ -121,7 +131,8 @@ export class FileTenantStore {
   async create(record: TenantRecord): Promise<boolean> {
     return this.locked(record.id, async () => {
       if (await this.get(record.id)) return false;
-      await writeFileAtomic(this.file(record.id), JSON.stringify(record, null, 2));
+      record.firstAction = { coverageSince: record.createdAt, pending: 0 };
+      await this.write(record);
       return true;
     });
   }
@@ -134,13 +145,80 @@ export class FileTenantStore {
       fn(t);
       t.revision += 1;
       t.updatedAt = new Date().toISOString();
-      await writeFileAtomic(this.file(id), JSON.stringify(t, null, 2));
+      await this.write(t);
       return t;
     });
   }
 
+  /** Persist intent before dispatch. An unresolved intent survives a process exit. */
+  async beginFirstAction(
+    tenant: Pick<TenantRecord, "id" | "createdAt">,
+  ): Promise<(completedAt?: string) => Promise<void>> {
+    const tracked = await this.locked(tenant.id, async () => {
+      const record = await this.get(tenant.id);
+      if (!record || record.createdAt !== tenant.createdAt) throw new Error("Tenant changed");
+      const measurement = record.firstAction;
+      // The store has one writer process. An intent from a previous instance
+      // cannot settle, and its missing evidence permanently invalidates coverage.
+      if (measurement?.pending && measurement.pendingGeneration !== this.generation) {
+        delete measurement.coverageSince;
+        delete measurement.pending;
+        delete measurement.pendingGeneration;
+        await this.write(record);
+      }
+      // Once all overlapping calls have settled, later calls cannot change the milestone.
+      if (measurement?.firstSuccessfulActionAt && (measurement.pending ?? 0) === 0) return;
+      if (!measurement?.coverageSince || measurement.pending === undefined) return false;
+      measurement.pending++;
+      measurement.pendingGeneration = this.generation;
+      await this.write(record);
+      return true;
+    });
+
+    if (tracked === undefined) return () => Promise.resolve();
+
+    let finished = false;
+    return async (completedAt) => {
+      if (finished) return;
+      finished = true;
+      if (!tracked && !completedAt) return;
+      await this.locked(tenant.id, async () => {
+        const record = await this.get(tenant.id);
+        // A completion after deletion must not recreate the file or touch a new tenant.
+        if (!record || record.createdAt !== tenant.createdAt) return;
+        const measurement = (record.firstAction ??= {});
+        const prior = measurement.firstSuccessfulActionAt;
+        const earlier = completedAt && (!prior || completedAt < prior);
+        if (earlier) measurement.firstSuccessfulActionAt = completedAt;
+        if (tracked) {
+          if (!measurement.pending || measurement.pendingGeneration !== this.generation) {
+            throw new Error("First-action intent is missing");
+          }
+          measurement.pending--;
+          if (measurement.pending === 0) delete measurement.pendingGeneration;
+        } else if (!earlier) {
+          return;
+        }
+        await this.write(record);
+      });
+    };
+  }
+
+  firstActionView(tenant: TenantRecord) {
+    return {
+      tenantId: tenant.id,
+      firstSuccessfulActionAt: tenant.firstAction?.firstSuccessfulActionAt ?? null,
+      coverageStartedAt:
+        tenant.firstAction?.pending === 0 ? (tenant.firstAction.coverageSince ?? null) : null,
+    };
+  }
+
   async delete(id: string): Promise<void> {
     await this.locked(id, () => removeFile(this.file(id)));
+  }
+
+  private async write(record: TenantRecord): Promise<void> {
+    await writeFileAtomic(this.file(record.id), JSON.stringify(record, null, 2), true);
   }
 
   private async locked<T>(id: string, fn: () => Promise<T>): Promise<T> {
