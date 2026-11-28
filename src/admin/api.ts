@@ -13,6 +13,7 @@ import { SmtpClient } from "../smtp-client.js";
 import { OutboundBlockedError, systemLookup, type OutboundPolicy } from "../outbound.js";
 import { buildInfo } from "../version.js";
 import { PRESETS } from "../policy/capabilities.js";
+import { email } from "../schemas.js";
 import type { Platform } from "../engine.js";
 import { secretName } from "../platform/runtime.js";
 import { ApprovalError, type ApprovalPreview, type ApprovalRecord } from "../platform/approvals.js";
@@ -132,6 +133,19 @@ const mailboxPatch = z.object({
 const mailboxTest = z.object({ imap: endpointIn, smtp: endpointIn });
 
 const preset = z.enum(Object.keys(PRESETS) as [keyof typeof PRESETS, ...(keyof typeof PRESETS)[]]);
+const bareAddress = email();
+const recipientAllowlist = z
+  .array(
+    z
+      .string()
+      .max(320)
+      .refine(
+        (value) =>
+          value === value.trim() &&
+          bareAddress.safeParse(value.startsWith("@") ? `local${value}` : value).success,
+      ),
+  )
+  .max(1000);
 const clientCreate = z.object({
   id: objectId.optional(),
   name: z.string().min(1).max(100),
@@ -139,6 +153,7 @@ const clientCreate = z.object({
   preset: preset.default("read-draft"),
   accounts: z.array(objectId).max(1000).optional(),
   sendEnabled: z.boolean().default(false),
+  sendRecipientAllowlist: recipientAllowlist.optional(),
   calendarReadEnabled: z.boolean().default(false),
   calendarWriteEnabled: z.boolean().default(false),
   sendMode: z.enum(["direct", "approval"]).default("direct"),
@@ -148,6 +163,7 @@ const clientPatch = z.object({
   preset: preset.optional(),
   accounts: z.array(objectId).max(1000).nullable().optional(),
   sendEnabled: z.boolean().optional(),
+  sendRecipientAllowlist: recipientAllowlist.nullable().optional(),
   calendarReadEnabled: z.boolean().optional(),
   calendarWriteEnabled: z.boolean().optional(),
   sendMode: z.enum(["direct", "approval"]).optional(),
@@ -192,6 +208,7 @@ const clientView = (c: ClientRecord) => ({
   preset: c.preset,
   accounts: c.accounts ?? null,
   sendEnabled: c.sendEnabled,
+  sendRecipientAllowlist: c.sendRecipientAllowlist,
   calendarReadEnabled: c.calendarReadEnabled === true,
   calendarWriteEnabled: c.calendarWriteEnabled === true,
   sendMode: c.sendMode ?? "direct",
@@ -500,6 +517,7 @@ export function createAdminApp(d: AdminDeps): Express {
         preset: b.preset,
         accounts: b.accounts,
         sendEnabled: b.sendEnabled,
+        sendRecipientAllowlist: b.sendRecipientAllowlist,
         calendarReadEnabled: b.calendarReadEnabled,
         calendarWriteEnabled: b.calendarWriteEnabled,
         sendMode: b.sendMode,
@@ -544,6 +562,8 @@ export function createAdminApp(d: AdminDeps): Express {
         if (b.preset !== undefined) c.preset = b.preset;
         if (b.accounts !== undefined) c.accounts = b.accounts ?? undefined;
         if (b.sendEnabled !== undefined) c.sendEnabled = b.sendEnabled;
+        if (b.sendRecipientAllowlist !== undefined)
+          c.sendRecipientAllowlist = b.sendRecipientAllowlist ?? undefined;
         if (b.calendarReadEnabled !== undefined) c.calendarReadEnabled = b.calendarReadEnabled;
         if (b.calendarWriteEnabled !== undefined) c.calendarWriteEnabled = b.calendarWriteEnabled;
         if (b.sendMode !== undefined) c.sendMode = b.sendMode;
@@ -653,7 +673,16 @@ export function createAdminApp(d: AdminDeps): Express {
         const started = Date.now();
         let done: ApprovalRecord;
         try {
-          done = await p.approvals.decide(t.id, a.id, decision, await approvalClients(t, a));
+          const allowlist = t.clients.find(
+            (client) => client.id === a.clientId,
+          )?.sendRecipientAllowlist;
+          done = await p.approvals.decide(
+            t.id,
+            a.id,
+            decision,
+            await approvalClients(t, a),
+            allowlist,
+          );
         } catch (err) {
           if (err instanceof ApprovalError) throw new HttpError(err.status, err.code, err.message);
           throw err;
