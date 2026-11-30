@@ -34,6 +34,12 @@ const accountSchema = z
   .optional()
   .describe("Account ID (from list_accounts) to act on. Omit to use the default account.");
 
+const eventTarget = z.object({
+  calendar_url: z.string().url().describe("Calendar URL as returned by list_calendars"),
+  event_url: z.string().url().describe("Event URL as returned by list_events or create_event"),
+  account: accountSchema,
+});
+
 function requireCaldav(pool: PoolLike, accountId?: string) {
   const clients = pool.for(accountId);
   if (!clients.caldav) {
@@ -113,6 +119,50 @@ export function registerCalendarTools(server: McpServer, pool: PoolLike): void {
         allDay: args.all_day,
         attendees: args.attendees,
       });
+      return asJson({ success: true, ...result });
+    },
+  );
+
+  server.registerTool(
+    "update_event",
+    {
+      description:
+        "Update a single event. Omitted fields keep their values. Timed events use timestamps with offsets. All-day events use YYYY-MM-DD dates with an exclusive end. Recurring and scheduled events are unsupported.",
+      inputSchema: eventTarget.extend({
+        changes: z
+          .strictObject({
+            summary: z.string().min(1).optional(),
+            start: z.string().optional(),
+            end: z.string().optional(),
+            all_day: z.boolean().optional(),
+            description: z.string().nullable().optional(),
+            location: z.string().nullable().optional(),
+          })
+          .refine(
+            (changes) => Object.keys(changes).length > 0,
+            "Provide at least one event change.",
+          ),
+      }),
+    },
+    async ({ account, calendar_url, event_url, changes }) => {
+      const result = await requireCaldav(pool, account).updateEvent(
+        calendar_url,
+        event_url,
+        changes,
+      );
+      return asJson({ success: true, ...result });
+    },
+  );
+
+  server.registerTool(
+    "delete_event",
+    {
+      description: "Delete a single non-recurring event without attendees or scheduling metadata.",
+      annotations: { destructiveHint: true },
+      inputSchema: eventTarget,
+    },
+    async ({ account, calendar_url, event_url }) => {
+      const result = await requireCaldav(pool, account).deleteEvent(calendar_url, event_url);
       return asJson({ success: true, ...result });
     },
   );

@@ -11,6 +11,7 @@
 
 import { createDAVClient, DAVCalendar, DAVCalendarObject } from "tsdav";
 import ICAL from "ical.js";
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { createGuardedFetch, OutboundBlockedError, OutboundPolicy } from "./outbound.js";
 
@@ -57,6 +58,15 @@ export interface NewEventInput {
   end: string;
   allDay?: boolean;
   attendees?: string[];
+}
+
+export interface EventChanges {
+  summary?: string;
+  start?: string;
+  end?: string;
+  all_day?: boolean;
+  description?: string | null;
+  location?: string | null;
 }
 
 export interface FreeSlot {
@@ -172,6 +182,89 @@ export class CalDavClient {
     return { url: `${base}${filename}`, uid };
   }
 
+  async updateEvent(calendarUrl: string, eventUrl: string, changes: EventChanges) {
+    if (!Object.values(changes).some((value) => value !== undefined)) {
+      throw new Error("Provide at least one event change.");
+    }
+    const { client, object, vcal, event, uid } = await this.fetchWritableEvent(
+      calendarUrl,
+      eventUrl,
+    );
+    patchEvent(event, changes);
+    const response = await client.updateCalendarObject({
+      calendarObject: { ...object, data: vcal.toString() },
+      fetchOptions: { redirect: "manual" },
+    });
+    checkWriteResponse(response, "update");
+    return { url: object.url, uid };
+  }
+
+  async deleteEvent(calendarUrl: string, eventUrl: string) {
+    const { client, object, uid } = await this.fetchWritableEvent(calendarUrl, eventUrl);
+    const response = await client.deleteCalendarObject({
+      calendarObject: object,
+      fetchOptions: { redirect: "manual" },
+    });
+    checkWriteResponse(response, "delete");
+    return { url: object.url, uid };
+  }
+
+  private async fetchWritableEvent(calendarUrl: string, eventUrl: string) {
+    const calendar = await this.findCalendar(calendarUrl);
+    const url = validateEventUrl(calendar.url, eventUrl);
+    const client = await this.ensureClient();
+    const objects = await client.fetchCalendarObjects({
+      calendar,
+      objectUrls: [url],
+      urlFilter: () => true,
+    });
+    const [object] = objects;
+    if (objects.length !== 1 || !object?.data || object.url !== url) {
+      throw new Error("CalDAV did not return the requested event.");
+    }
+    if (typeof object.etag !== "string" || !/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(object.etag)) {
+      throw new Error("CalDAV did not return a strong ETag for the event.");
+    }
+
+    const vcal = new ICAL.Component(ICAL.parse(object.data));
+    const events = vcal.getAllSubcomponents("vevent");
+    if (
+      vcal.name !== "vcalendar" ||
+      events.length !== 1 ||
+      vcal
+        .getAllSubcomponents()
+        .some((component) => !["vevent", "vtimezone"].includes(component.name))
+    ) {
+      throw new Error("Only single, non-recurring VEVENT resources can be changed.");
+    }
+    const event = new ICAL.Event(events[0]);
+    if (
+      ["rrule", "rdate", "exrule", "exdate", "recurrence-id"].some((name) =>
+        event.component.hasProperty(name),
+      )
+    ) {
+      throw new Error("Recurring events cannot be updated or deleted.");
+    }
+    if (
+      vcal.hasProperty("method") ||
+      event.component
+        .getAllProperties()
+        .some(
+          (property) =>
+            ["attendee", "organizer", "request-status"].includes(property.name) ||
+            property.name.startsWith("schedule-") ||
+            ["schedule-agent", "schedule-status", "schedule-force-send"].some(
+              (name) => property.getParameter(name) !== undefined,
+            ),
+        )
+    ) {
+      throw new Error("Events with attendees or scheduling metadata cannot be updated or deleted.");
+    }
+    const uid = event.uid;
+    if (!uid) throw new Error("CalDAV event is missing a UID.");
+    return { client, object, vcal, event, uid };
+  }
+
   async findFreeSlots(
     calendarUrls: string[],
     rangeStart: string,
@@ -262,6 +355,78 @@ export class CalDavClient {
       throw new Error(`Calendar not found: ${url}. Use list_calendars to discover available URLs.`);
     }
     return match;
+  }
+}
+
+function validateEventUrl(calendarUrl: string, eventUrl: string): string {
+  const collection = new URL(calendarUrl);
+  const event = new URL(eventUrl);
+  const prefix = collection.pathname.replace(/\/$/, "") + "/";
+  const member = event.pathname.slice(prefix.length);
+  if (
+    !["https:", "http:"].includes(event.protocol) ||
+    event.origin !== collection.origin ||
+    event.username ||
+    event.password ||
+    event.search ||
+    event.hash ||
+    !event.pathname.startsWith(prefix) ||
+    !member ||
+    /[/\\]|%(?:2f|5c|25)/i.test(member)
+  ) {
+    throw new Error("Event URL must identify a resource in the selected calendar collection.");
+  }
+  return event.href;
+}
+
+function checkWriteResponse(response: Response, operation: string) {
+  if (response.status === 412) {
+    throw new Error("CalDAV conflict: the event changed. Read it again before retrying.");
+  }
+  if (!response.ok || response.status === 207) {
+    throw new Error(`CalDAV ${operation} failed (HTTP ${response.status}).`);
+  }
+}
+
+const dateOnly = z.iso.date();
+const offsetDateTime = z.iso.datetime({ offset: true });
+
+function parseEventTime(value: string, allDay: boolean) {
+  if (allDay && dateOnly.safeParse(value).success) return ICAL.Time.fromDateString(value);
+  if (!allDay && offsetDateTime.safeParse(value).success) {
+    return ICAL.Time.fromJSDate(new Date(value), true);
+  }
+  throw new Error(
+    allDay
+      ? "All-day events require YYYY-MM-DD dates with an exclusive end."
+      : "Timed events require ISO 8601 timestamps with a timezone offset or Z.",
+  );
+}
+
+function patchEvent(event: ICAL.Event, changes: EventChanges) {
+  const originalStart = event.startDate;
+  const allDay = changes.all_day ?? originalStart?.isDate ?? false;
+  const start = changes.start === undefined ? originalStart : parseEventTime(changes.start, allDay);
+  const end = changes.end === undefined ? event.endDate : parseEventTime(changes.end, allDay);
+  if (!start || !end || start.isDate !== allDay || end.isDate !== allDay) {
+    throw new Error("Start and end must both match the event's all_day setting.");
+  }
+  if (!allDay && [start, end].some((time) => time.zone === ICAL.Timezone.localTimezone)) {
+    throw new Error("Timed events require a resolved timezone for both start and end.");
+  }
+  if (end.compare(start) <= 0) throw new Error("Event end must be after start.");
+
+  if (changes.start !== undefined) event.startDate = start;
+  if (
+    changes.end !== undefined ||
+    (changes.start !== undefined && !event.component.hasProperty("dtend"))
+  ) {
+    event.endDate = end;
+  }
+  if (changes.summary !== undefined) event.summary = changes.summary;
+  for (const field of ["description", "location"] as const) {
+    if (changes[field] === null) event.component.removeAllProperties(field);
+    else if (changes[field] !== undefined) event[field] = changes[field];
   }
 }
 

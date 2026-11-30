@@ -32,6 +32,8 @@ export const TOOL_CAPABILITY: Record<string, Capability> = {
   list_events: "calendar-read",
   find_free_slot: "calendar-read",
   create_event: "calendar-write",
+  update_event: "calendar-write",
+  delete_event: "calendar-write",
   get_attachment: "read",
   get_thread: "read",
   list_threads: "read",
