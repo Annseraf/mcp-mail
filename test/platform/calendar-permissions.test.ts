@@ -9,6 +9,8 @@ import { DEFAULT_LIMITS, type ClientRecord } from "../../src/platform/tenants.js
 import { PRESETS } from "../../src/policy/capabilities.js";
 import { guardTools } from "../../src/policy/guard.js";
 
+const calendarWrites = ["create_event", "update_event", "delete_event"];
+
 type Call = (args: Record<string, unknown>) => Promise<unknown>;
 
 function registrations() {
@@ -59,7 +61,7 @@ describe("hosted calendar permissions", () => {
       "list_calendars",
       "list_events",
       "find_free_slot",
-      "create_event",
+      ...calendarWrites,
       "list_folders",
     ]) {
       register.registerTool(tool, {}, handler);
@@ -72,7 +74,7 @@ describe("hosted calendar permissions", () => {
     { label: "new", flags: { calendarReadEnabled: false, calendarWriteEnabled: false } },
   ])("denies and audits ordinary calendar calls for a $label client", async ({ flags }) => {
     const { calls, handler } = hosted(flags);
-    const tools = ["list_calendars", "list_events", "find_free_slot", "create_event"];
+    const tools = ["list_calendars", "list_events", "find_free_slot", ...calendarWrites];
     for (const tool of tools) {
       expect(
         await calls.get(tool)!({ account: "synthetic", title: "private title" }),
@@ -94,7 +96,9 @@ describe("hosted calendar permissions", () => {
         clientId: "agent-one",
         tool,
         result: "denied",
-        reason: tool === "create_event" ? "calendar-write-disabled" : "calendar-read-disabled",
+        reason: calendarWrites.includes(tool)
+          ? "calendar-write-disabled"
+          : "calendar-read-disabled",
       })),
     );
     expect(await calls.get("list_folders")!({})).toEqual({ content: [] });
@@ -107,24 +111,24 @@ describe("hosted calendar permissions", () => {
     const { calls, handler } = hosted(flags);
     for (const [tool, enabled] of [
       ["list_events", flags.calendarReadEnabled],
-      ["create_event", flags.calendarWriteEnabled],
+      ...calendarWrites.map((tool) => [tool, flags.calendarWriteEnabled] as const),
     ] as const) {
       expect(await calls.get(tool)!({})).toMatchObject(
         enabled ? { content: [] } : { isError: true },
       );
     }
-    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledTimes(flags.calendarWriteEnabled ? calendarWrites.length : 1);
   });
 
   it("keeps the preset as a permission ceiling", () => {
     const { calls } = hosted({ preset: "read-only", calendarWriteEnabled: true });
-    expect(calls.has("create_event")).toBe(false);
+    for (const tool of calendarWrites) expect(calls.has(tool)).toBe(false);
   });
 
   it("preserves standalone calendar presets", async () => {
     const { server, calls, register } = registrations();
     guardTools(server, { policy: { id: "standalone", capabilities: new Set(PRESETS.full) } });
-    for (const tool of ["list_events", "create_event"]) {
+    for (const tool of ["list_events", ...calendarWrites]) {
       register.registerTool(tool, {}, async () => ({ content: [] }));
       expect(await calls.get(tool)!({})).toEqual({ content: [] });
     }
