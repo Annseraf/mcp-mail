@@ -19,6 +19,7 @@ export interface AccountClients {
   caldav: CalDavClient | null;
   draftsFolder: string;
   sentFolder: string | null;
+  appendSent?: boolean;
 }
 
 /** What tools need from a pool: resolve an account id (or the default) to its clients. */
@@ -107,6 +108,7 @@ export class ClientPool implements PoolLike {
       caldav,
       draftsFolder: account.mail.draftsFolder,
       sentFolder: account.mail.sentFolder,
+      appendSent: account.mail.appendSent,
     };
   }
 }

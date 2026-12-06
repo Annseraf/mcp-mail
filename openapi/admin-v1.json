@@ -1790,6 +1790,10 @@
           "sentFolder": {
             "type": ["string", "null"],
             "default": "Sent"
+          },
+          "appendSent": {
+            "type": "boolean",
+            "description": "Append a Sent copy after delivery. Defaults to true when omitted."
           }
         }
       },
