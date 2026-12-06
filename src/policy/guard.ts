@@ -7,6 +7,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { AuditEntry, AuditSink } from "../platform/audit.js";
 import { capabilityOf, type Capability } from "./capabilities.js";
+import { email } from "../schemas.js";
 
 export interface ClientPolicy {
   id: string;
@@ -51,6 +52,23 @@ export function recipientAllowed(allow: readonly string[], recipient: string): b
     const e = entry.trim().toLowerCase();
     return e.startsWith("@") ? a.endsWith(e) : a === e;
   });
+}
+
+const bareAddress = email();
+
+export function allowsHostedRecipients(
+  allow: readonly string[],
+  recipients: readonly string[],
+): boolean {
+  return (
+    recipients.length > 0 &&
+    recipients.every(
+      (recipient) =>
+        recipient === recipient.trim() &&
+        bareAddress.safeParse(recipient).success &&
+        recipientAllowed(allow, recipient),
+    )
+  );
 }
 
 const sendWindows = new Map<string, number[]>();
