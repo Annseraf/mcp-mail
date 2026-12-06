@@ -33,7 +33,12 @@ import { createAdminApp } from "./admin/api.js";
 import { tenantOutboundPolicy } from "./outbound.js";
 import { AuditLog, StdoutAudit, type AuditSink } from "./platform/audit.js";
 import { OciKmsKeyProvider } from "./platform/oci-kms.js";
-import { guardTenantTools, TenantRuntime, type TenantContext } from "./platform/runtime.js";
+import {
+  guardTenantTools,
+  TenantConcurrency,
+  TenantRuntime,
+  type TenantContext,
+} from "./platform/runtime.js";
 import { ApprovalStore } from "./platform/approvals.js";
 import {
   EnvelopeFileSecretStore,
@@ -324,6 +329,7 @@ export async function createEngine(o: EngineOptions): Promise<Engine> {
   if (o.platform.multiTenant) {
     platform = await buildPlatform(o);
     const p = platform;
+    const concurrency = new TenantConcurrency();
     const tenantEndpoint = mcpEndpoint((authInfo) => {
       const ctx = authInfo?.extra?.tenant as TenantContext;
       // Agents can change a mailbox's sender name and signature in the tenant record.
@@ -347,7 +353,7 @@ export async function createEngine(o: EngineOptions): Promise<Engine> {
         o.version,
         ctx.pool,
         ctx.accounts,
-        (server) => guardTenantTools(server, ctx, p.audit),
+        (server) => guardTenantTools(server, ctx, p.audit, concurrency),
         {
           settings,
           holdSend:

@@ -95,6 +95,7 @@ const limitsIn = z
     maxMailboxes: z.number().int().min(0).max(1000),
     maxClients: z.number().int().min(0).max(10000),
     toolCallsPerDay: z.number().int().min(0).max(10_000_000),
+    concurrentToolCalls: z.number().int().min(1).max(1000).optional(),
     allowSend: z.boolean(),
     maxRecipientsPerSend: z.number().int().min(1).max(1000),
     auditRetentionDays: z.number().int().min(1).max(3650),
