@@ -13,6 +13,7 @@ import { SmtpClient } from "../smtp-client.js";
 import { OutboundBlockedError, systemLookup, type OutboundPolicy } from "../outbound.js";
 import { buildInfo } from "../version.js";
 import { PRESETS } from "../policy/capabilities.js";
+import { email } from "../schemas.js";
 import type { Platform } from "../engine.js";
 import { secretName } from "../platform/runtime.js";
 import { ApprovalError, type ApprovalPreview, type ApprovalRecord } from "../platform/approvals.js";
@@ -66,12 +67,17 @@ const endpointIn = z.object({
   password: z.string().min(1).max(1024),
 });
 const endpointPatch = endpointIn.partial();
-const mailIn = z.object({
+const mailFields = z.object({
   defaultFrom: z.string().min(3).max(320),
   defaultFromName: z.string().max(200).optional(),
   signature: z.string().max(4000).optional(),
-  draftsFolder: z.string().min(1).max(200).default("Drafts"),
-  sentFolder: z.string().min(1).max(200).nullable().default("Sent"),
+  draftsFolder: z.string().min(1).max(200),
+  sentFolder: z.string().min(1).max(200).nullable(),
+  appendSent: z.boolean().optional(),
+});
+const mailIn = mailFields.extend({
+  draftsFolder: mailFields.shape.draftsFolder.default("Drafts"),
+  sentFolder: mailFields.shape.sentFolder.default("Sent"),
 });
 const caldavIn = z.object({
   url: z.url(),
@@ -95,6 +101,7 @@ const limitsIn = z
     maxMailboxes: z.number().int().min(0).max(1000),
     maxClients: z.number().int().min(0).max(10000),
     toolCallsPerDay: z.number().int().min(0).max(10_000_000),
+    concurrentToolCalls: z.number().int().min(1).max(1000).optional(),
     allowSend: z.boolean(),
     maxRecipientsPerSend: z.number().int().min(1).max(1000),
     auditRetentionDays: z.number().int().min(1).max(3650),
@@ -125,13 +132,26 @@ const mailboxPatch = z.object({
   status: z.enum(["active", "suspended"]).optional(),
   imap: endpointPatch.optional(),
   smtp: endpointPatch.optional(),
-  mail: mailIn.partial().optional(),
+  mail: mailFields.partial().optional(),
   caldav: caldavIn.nullable().optional(),
 });
 
 const mailboxTest = z.object({ imap: endpointIn, smtp: endpointIn });
 
 const preset = z.enum(Object.keys(PRESETS) as [keyof typeof PRESETS, ...(keyof typeof PRESETS)[]]);
+const bareAddress = email();
+const recipientAllowlist = z
+  .array(
+    z
+      .string()
+      .max(320)
+      .refine(
+        (value) =>
+          value === value.trim() &&
+          bareAddress.safeParse(value.startsWith("@") ? `local${value}` : value).success,
+      ),
+  )
+  .max(1000);
 const clientCreate = z.object({
   id: objectId.optional(),
   name: z.string().min(1).max(100),
@@ -139,6 +159,7 @@ const clientCreate = z.object({
   preset: preset.default("read-draft"),
   accounts: z.array(objectId).max(1000).optional(),
   sendEnabled: z.boolean().default(false),
+  sendRecipientAllowlist: recipientAllowlist.optional(),
   calendarReadEnabled: z.boolean().default(false),
   calendarWriteEnabled: z.boolean().default(false),
   sendMode: z.enum(["direct", "approval"]).default("direct"),
@@ -148,6 +169,7 @@ const clientPatch = z.object({
   preset: preset.optional(),
   accounts: z.array(objectId).max(1000).nullable().optional(),
   sendEnabled: z.boolean().optional(),
+  sendRecipientAllowlist: recipientAllowlist.nullable().optional(),
   calendarReadEnabled: z.boolean().optional(),
   calendarWriteEnabled: z.boolean().optional(),
   sendMode: z.enum(["direct", "approval"]).optional(),
@@ -192,6 +214,7 @@ const clientView = (c: ClientRecord) => ({
   preset: c.preset,
   accounts: c.accounts ?? null,
   sendEnabled: c.sendEnabled,
+  sendRecipientAllowlist: c.sendRecipientAllowlist,
   calendarReadEnabled: c.calendarReadEnabled === true,
   calendarWriteEnabled: c.calendarWriteEnabled === true,
   sendMode: c.sendMode ?? "direct",
@@ -275,11 +298,12 @@ export function createAdminApp(d: AdminDeps): Express {
     h(async (req, res) => {
       const body = parse(tenantCreate, req.body);
       const id = body.id ?? `t-${randomBytes(8).toString("hex")}`;
+      const createdAt = now();
       const t: TenantRecord = {
         id,
         status: "active",
-        createdAt: now(),
-        updatedAt: now(),
+        createdAt,
+        updatedAt: createdAt,
         revision: 1,
         limits: { ...DEFAULT_LIMITS, ...body.limits },
         mailboxes: [],
@@ -294,6 +318,19 @@ export function createAdminApp(d: AdminDeps): Express {
     "/tenants/:id",
     h(async (req, res) => {
       res.json(tenantView(await tenantOr404(String(req.params.id))));
+    }),
+  );
+  r.get(
+    "/tenants/:id/first-action",
+    h(async (req, res) => {
+      const tenant = await tenantOr404(String(req.params.id));
+      res.json(
+        p.tenants?.firstActionView(tenant) ?? {
+          tenantId: tenant.id,
+          firstSuccessfulActionAt: null,
+          coverageStartedAt: null,
+        },
+      );
     }),
   );
   for (const [action, status] of [
@@ -500,6 +537,7 @@ export function createAdminApp(d: AdminDeps): Express {
         preset: b.preset,
         accounts: b.accounts,
         sendEnabled: b.sendEnabled,
+        sendRecipientAllowlist: b.sendRecipientAllowlist,
         calendarReadEnabled: b.calendarReadEnabled,
         calendarWriteEnabled: b.calendarWriteEnabled,
         sendMode: b.sendMode,
@@ -544,6 +582,8 @@ export function createAdminApp(d: AdminDeps): Express {
         if (b.preset !== undefined) c.preset = b.preset;
         if (b.accounts !== undefined) c.accounts = b.accounts ?? undefined;
         if (b.sendEnabled !== undefined) c.sendEnabled = b.sendEnabled;
+        if (b.sendRecipientAllowlist !== undefined)
+          c.sendRecipientAllowlist = b.sendRecipientAllowlist ?? undefined;
         if (b.calendarReadEnabled !== undefined) c.calendarReadEnabled = b.calendarReadEnabled;
         if (b.calendarWriteEnabled !== undefined) c.calendarWriteEnabled = b.calendarWriteEnabled;
         if (b.sendMode !== undefined) c.sendMode = b.sendMode;
@@ -653,7 +693,16 @@ export function createAdminApp(d: AdminDeps): Express {
         const started = Date.now();
         let done: ApprovalRecord;
         try {
-          done = await p.approvals.decide(t.id, a.id, decision, await approvalClients(t, a));
+          const allowlist = t.clients.find(
+            (client) => client.id === a.clientId,
+          )?.sendRecipientAllowlist;
+          done = await p.approvals.decide(
+            t.id,
+            a.id,
+            decision,
+            await approvalClients(t, a),
+            allowlist,
+          );
         } catch (err) {
           if (err instanceof ApprovalError) throw new HttpError(err.status, err.code, err.message);
           throw err;
@@ -692,6 +741,21 @@ export function createAdminApp(d: AdminDeps): Express {
           limit,
         }),
       );
+    }),
+  );
+  r.get(
+    "/tenants/:id/audit/daily",
+    h(async (req, res) => {
+      const t = await tenantOr404(String(req.params.id));
+      const day = req.query.day;
+      if (typeof day !== "string")
+        throw new HttpError(400, "invalid_request", "Expected a UTC day");
+      try {
+        res.json(await p.audit.daily(t.id, day));
+      } catch (error) {
+        if (error instanceof RangeError) throw new HttpError(400, "invalid_request", error.message);
+        throw error;
+      }
     }),
   );
   r.get(
