@@ -2223,6 +2223,14 @@
             "type": "string",
             "description": "Plain-text body, at most 20,000 characters"
           },
+          "html": {
+            "type": "string",
+            "description": "HTML body as the recipient gets it, at most 100,000 characters; absent when the message has no HTML part"
+          },
+          "replyTo": {
+            "type": "string",
+            "description": "Reply-To header, when set"
+          },
           "attachments": {
             "type": "array",
             "items": {

@@ -42,6 +42,10 @@ export interface ApprovalPreview {
   bcc: string[];
   subject: string;
   text: string;
+  /** HTML part as the recipient gets it (capped), so the owner can read it before approving. */
+  html?: string;
+  /** Where replies go, when it differs from From. */
+  replyTo?: string;
   attachments: { filename: string; size: number }[];
 }
 
@@ -162,6 +166,8 @@ export class ApprovalStore {
       bcc: addresses(p.bcc),
       subject: p.subject ?? "",
       text: (p.text ?? "").slice(0, 20_000),
+      ...(typeof p.html === "string" ? { html: p.html.slice(0, 100_000) } : {}),
+      ...(p.replyTo?.text ? { replyTo: p.replyTo.text } : {}),
       attachments: p.attachments.map((a) => ({
         filename: a.filename ?? "attachment",
         size: a.size,
