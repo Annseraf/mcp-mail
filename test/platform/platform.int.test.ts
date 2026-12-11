@@ -471,6 +471,32 @@ describe("platform: multi-tenant mode and admin API", () => {
       imap: { password: "rotated-secret-123" },
     });
     expect(patched.body.label).toBe("Renamed");
+    // The stored password never follows the mailbox to another server or login.
+    for (const move of [
+      { host: "imap.elsewhere.example" },
+      { user: "someone-else" },
+      { port: 1993 },
+    ]) {
+      const r = await admin("PATCH", `/tenants/${A}/mailboxes/second`, { imap: move });
+      expect(r.status, JSON.stringify(move)).toBe(400);
+    }
+    expect(
+      (
+        await admin("PATCH", `/tenants/${A}/mailboxes/second`, {
+          smtp: { host: "smtp.elsewhere.example" },
+        })
+      ).status,
+    ).toBe(400);
+    const unchanged = await admin("GET", `/tenants/${A}/mailboxes`);
+    const second = unchanged.body.mailboxes.find((m: { id: string }) => m.id === "second");
+    expect(second.imap.host).not.toBe("imap.elsewhere.example");
+    expect(
+      (
+        await admin("PATCH", `/tenants/${A}/mailboxes/second`, {
+          imap: { user: "someone-else", password: "new-secret-456" },
+        })
+      ).status,
+    ).toBe(200);
     expect((await admin("DELETE", `/tenants/${A}/mailboxes/second`)).status).toBe(204);
     expect((await admin("PATCH", `/tenants/${A}/mailboxes/second`, { label: "x" })).status).toBe(
       404,
@@ -598,6 +624,8 @@ describe("platform: multi-tenant mode and admin API", () => {
       bcc: "carol@example.com",
       subject,
       text: "Held for the owner",
+      html: "<p>Something else <a href='https://elsewhere.example/'>here</a></p>",
+      reply_to: "other@example.net",
     });
     expect(held.isError ?? false).toBe(false);
     expect(held.content[0].text).toMatch(/awaiting_approval/);
@@ -620,6 +648,9 @@ describe("platform: multi-tenant mode and admin API", () => {
       subject,
     });
     expect(one.body.preview.text).toMatch(/Held for the owner/);
+    // The owner sees what the recipient gets: the HTML part and where replies go.
+    expect(one.body.preview.html).toContain("elsewhere.example");
+    expect(one.body.preview.replyTo).toBe("other@example.net");
     expect((await admin("GET", `/tenants/${T}/approvals?status=nope`)).status).toBe(400);
     expect((await admin("GET", `/tenants/${T}/approvals/ap-000000000000`)).status).toBe(404);
 

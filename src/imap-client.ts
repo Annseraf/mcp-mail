@@ -104,6 +104,9 @@ export class ImapClient {
       host: auth.host,
       port: auth.port,
       secure: auth.secure,
+      // Hosted mode (outbound policy set): STARTTLS is mandatory without implicit TLS, so a
+      // stripped STARTTLS capability fails the login instead of sending it in plain text.
+      ...(opts.outbound && !auth.secure ? { doSTARTTLS: true } : {}),
       auth: { user: auth.user, pass: auth.pass },
       logger: false,
     };

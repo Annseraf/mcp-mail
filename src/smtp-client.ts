@@ -20,11 +20,15 @@ export interface SmtpAuth {
 export function smtpTransportOptions(
   auth: SmtpAuth,
   target: ConnectTarget,
+  requireTls = false,
 ): Parameters<typeof nodemailer.createTransport>[0] {
   return {
     host: target.host,
     port: auth.port,
     secure: auth.secure,
+    // Hosted mode: without implicit TLS, STARTTLS is mandatory, so a stripped STARTTLS offer
+    // fails the connection instead of sending the password in plain text.
+    ...(requireTls && !auth.secure ? { requireTLS: true } : {}),
     auth: { user: auth.user, pass: auth.pass },
     ...(target.servername ? { tls: { servername: target.servername } } : {}),
   };
@@ -129,7 +133,7 @@ export class SmtpClient {
       }
     }
     const target = await resolveConnectTarget(this.auth.host, this.outbound);
-    const transporter = nodemailer.createTransport(smtpTransportOptions(this.auth, target));
+    const transporter = nodemailer.createTransport(smtpTransportOptions(this.auth, target, true));
     try {
       return await use(transporter);
     } finally {

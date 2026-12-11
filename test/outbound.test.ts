@@ -211,6 +211,33 @@ describe("mail clients", () => {
     expect(smtpTransportOptions(auth, { host: "smtp.example.test" })).not.toHaveProperty("tls");
   });
 
+  it("hosted STARTTLS is mandatory: a stripped STARTTLS offer fails instead of sending in clear", () => {
+    const starttls = { host: "smtp.example.test", port: 587, user: "u", pass: "p", secure: false };
+    expect(smtpTransportOptions(starttls, { host: "8.8.8.8" }, true)).toMatchObject({
+      requireTLS: true,
+    });
+    expect(smtpTransportOptions(starttls, { host: "8.8.8.8" })).not.toHaveProperty("requireTLS");
+    const implicit = { ...starttls, port: 465, secure: true };
+    expect(smtpTransportOptions(implicit, { host: "8.8.8.8" }, true)).not.toHaveProperty(
+      "requireTLS",
+    );
+    const hosted = new ImapClient(
+      { host: "imap.example.test", port: 143, user: "u", pass: "p", secure: false },
+      { outbound: { lookup: answers({}) } },
+    );
+    expect((hosted as unknown as { opts: { doSTARTTLS?: boolean } }).opts.doSTARTTLS).toBe(true);
+    const selfHosted = new ImapClient({
+      host: "imap.example.test",
+      port: 143,
+      user: "u",
+      pass: "p",
+      secure: false,
+    });
+    expect(
+      (selfHosted as unknown as { opts: { doSTARTTLS?: boolean } }).opts.doSTARTTLS,
+    ).toBeUndefined();
+  });
+
   it("CalDAV refuses a server that resolves to a private address, and says why", async () => {
     const dav = new CalDavClient(
       { url: "https://dav.internal.test/", user: "u", pass: "p" },

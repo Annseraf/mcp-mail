@@ -431,8 +431,25 @@ export function createAdminApp(d: AdminDeps): Express {
       const mid = String(req.params.mid);
       const b = parse(mailboxPatch, req.body);
       const t0 = await tenantOr404(id);
-      if (!t0.mailboxes.some((m) => m.id === mid))
-        throw new HttpError(404, "not_found", "Mailbox not found");
+      const m0 = t0.mailboxes.find((m) => m.id === mid);
+      if (!m0) throw new HttpError(404, "not_found", "Mailbox not found");
+      // A stored password must never follow a mailbox to another server or login: whoever can
+      // change the host could otherwise collect it. Moving the endpoint needs the password again.
+      for (const k of ["imap", "smtp"] as const) {
+        const e = b[k];
+        const moved =
+          e &&
+          ((e.host !== undefined && e.host !== m0[k].host) ||
+            (e.port !== undefined && e.port !== m0[k].port) ||
+            (e.user !== undefined && e.user !== m0[k].user) ||
+            (e.tls !== undefined && e.tls !== m0[k].tls));
+        if (moved && !e.password)
+          throw new HttpError(
+            400,
+            "invalid_request",
+            `${k}.password is required when ${k} host, port, user or tls changes`,
+          );
+      }
       if (b.imap?.password) await p.secrets.put(id, secretName(mid, "imap"), b.imap.password);
       if (b.smtp?.password) await p.secrets.put(id, secretName(mid, "smtp"), b.smtp.password);
       if (b.caldav) await p.secrets.put(id, secretName(mid, "caldav"), b.caldav.password);
